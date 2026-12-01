@@ -4,8 +4,8 @@ A collaborative issue tracker for small teams: file tickets, triage them by prio
 through **Open → In Review → Resolved**, assign owners, and discuss each ticket in threaded
 comments. Managers and developers get different permissions.
 
-- **Live app:** _filled in after the Vercel deployment_
-- **API health:** _filled in after the Vercel deployment_
+- **Live app:** https://bug-tracker-web-omega.vercel.app
+- **API health:** https://bug-tracker-api-nine.vercel.app/api/health
 
 ## Demo accounts
 

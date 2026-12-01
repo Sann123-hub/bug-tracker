@@ -4,3 +4,6 @@ tmp-*.js
 .env.*
 !.env.example
 .vercel
+
+.vercel
+.env*

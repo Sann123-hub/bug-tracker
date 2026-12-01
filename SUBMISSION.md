@@ -1,8 +1,8 @@
 # Task Submission — Team Issue & Bug Tracking Portal
 
-- **Live project / deployment URL:** _filled in after the Vercel deployment_
-- **API (health check):** _filled in after the Vercel deployment_
-- **GitHub repo or PR link:** _filled in after the push_
+- **Live project / deployment URL:** https://bug-tracker-web-omega.vercel.app
+- **API (health check):** https://bug-tracker-api-nine.vercel.app/api/health
+- **GitHub repo or PR link:** https://github.com/Sann123-hub/bug-tracker
 - **Demo accounts (also in the README):**
   - Manager — `manager@bugtracker.dev` / `Demo1234!`
   - Developer — `developer@bugtracker.dev` / `Demo1234!`
