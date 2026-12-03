@@ -45,10 +45,20 @@ export default function IssueDetail({ id, user, users, onClose, onChanged, onDel
     load();
   }, [load]);
 
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = '';
+    };
+  }, [onClose]);
+
   // Mirrors the server-side rules so the UI does not offer actions that 403.
-  const canEdit =
-    !!issue &&
-    (user.role === 'manager' || issue.reporter?.id === user.id || issue.assignee?.id === user.id);
+  const canEdit = !!issue && (user.role === 'manager' || issue.reporter?.id === user.id || issue.assignee?.id === user.id);
   const canDelete = !!issue && (user.role === 'manager' || issue.reporter?.id === user.id);
   const isManager = user.role === 'manager';
 
@@ -112,7 +122,7 @@ export default function IssueDetail({ id, user, users, onClose, onChanged, onDel
     });
 
   const removeComment = (commentId) => {
-    if (!window.confirm('Delete this comment?')) return;
+    if (!window.confirm('Delete this comment and its replies?')) return;
     run(async () => {
       await api.deleteComment(commentId);
       await load();
@@ -123,9 +133,9 @@ export default function IssueDetail({ id, user, users, onClose, onChanged, onDel
     <div className="overlay" onMouseDown={onClose} role="presentation">
       <aside className="drawer" role="dialog" aria-modal="true" aria-label="Ticket detail" onMouseDown={(e) => e.stopPropagation()}>
         <header className="drawer-head">
-          <div className="drawer-head-main">
-            <span className="key">{issue ? issue.key : 'Ticket'}</span>
-            {issue ? <span className="kind">{KIND[issue.kind] || 'Bug'}</span> : null}
+          <div className="drawer-crumb">
+            <span className="ref">{issue ? issue.key : 'Ticket'}</span>
+            {issue ? <span className="tag">{KIND[issue.kind] || 'Bug'}</span> : null}
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close ticket">
             ✕
@@ -135,66 +145,126 @@ export default function IssueDetail({ id, user, users, onClose, onChanged, onDel
         {loading && !issue ? (
           <Spinner label="Loading ticket…" />
         ) : error && !issue ? (
-          <div className="alert error">{error}</div>
+          <div className="drawer-pad">
+            <div className="alert error">{error}</div>
+          </div>
         ) : issue ? (
           <div className="drawer-body">
-            {error ? <div className="alert error">{error}</div> : null}
+            <div className="detail-main">
+              {error ? <div className="alert error">{error}</div> : null}
 
-            {editing ? (
-              <div className="form">
-                <label className="field">
-                  <span>Title</span>
-                  <input
-                    value={draft.title}
-                    onChange={(e) => setDraft((d) => ({ ...d, title: e.target.value }))}
-                    maxLength={140}
-                  />
-                </label>
-                <label className="field">
-                  <span>Description</span>
+              {editing ? (
+                <div className="form">
+                  <label className="field">
+                    <span>Title</span>
+                    <input
+                      value={draft.title}
+                      onChange={(e) => setDraft((d) => ({ ...d, title: e.target.value }))}
+                      maxLength={140}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Description</span>
+                    <textarea
+                      rows={6}
+                      value={draft.description}
+                      onChange={(e) => setDraft((d) => ({ ...d, description: e.target.value }))}
+                      maxLength={4000}
+                    />
+                  </label>
+                  <div className="row-actions">
+                    <button className="btn primary" onClick={saveEdit} disabled={busy || !draft.title.trim()}>
+                      Save changes
+                    </button>
+                    <button className="btn ghost" onClick={() => setEditing(false)} disabled={busy}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="detail-titlerow">
+                    <h1 className="drawer-title">{issue.title}</h1>
+                    {canEdit ? (
+                      <button className="link-btn" onClick={() => setEditing(true)} disabled={busy}>
+                        Edit
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="badges">
+                    <StatusBadge status={issue.status} />
+                    <PriorityTag priority={issue.priority} />
+                    {issue.labels?.map((l) => (
+                      <span key={l} className="label">
+                        {l}
+                      </span>
+                    ))}
+                  </div>
+                  <p className={`description${issue.description ? '' : ' muted'}`}>
+                    {issue.description || 'No description was provided for this ticket.'}
+                  </p>
+                </>
+              )}
+
+              <section className="discussion">
+                <header className="discussion-head">
+                  <h2>Discussion</h2>
+                  <span className="muted">{issue.commentCount} comments</span>
+                </header>
+
+                {threads.length === 0 ? (
+                  <p className="muted">No comments yet — start the thread below.</p>
+                ) : (
+                  <div className="threads">
+                    {threads.map((c) => (
+                      <Comment
+                        key={c._id}
+                        comment={c}
+                        user={user}
+                        busy={busy}
+                        replyTo={replyTo}
+                        replyText={replyText}
+                        setReplyText={setReplyText}
+                        onReply={(cid) => {
+                          setReplyTo(replyTo === cid ? null : cid);
+                          setReplyText('');
+                        }}
+                        onPost={postComment}
+                        onDelete={removeComment}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                <div className="composer">
                   <textarea
-                    rows={6}
-                    value={draft.description}
-                    onChange={(e) => setDraft((d) => ({ ...d, description: e.target.value }))}
+                    rows={3}
+                    value={commentText}
+                    onChange={(e) => setCommentText(e.target.value)}
+                    placeholder="Add a comment for the team…"
+                    maxLength={2000}
                   />
-                </label>
-                <div className="row-actions">
-                  <button className="btn ghost" onClick={() => setEditing(false)} disabled={busy}>
-                    Cancel
-                  </button>
-                  <button className="btn primary" onClick={saveEdit} disabled={busy || !draft.title.trim()}>
-                    Save changes
-                  </button>
+                  <div className="composer-actions">
+                    <span className="muted">Posting as {user.name}</span>
+                    <button className="btn primary sm" onClick={() => postComment(null)} disabled={busy || !commentText.trim()}>
+                      {busy ? 'Posting…' : 'Comment'}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <>
-                <h1 className="drawer-title">{issue.title}</h1>
-                <div className="badges">
-                  <StatusBadge status={issue.status} />
-                  <PriorityTag priority={issue.priority} />
-                  {issue.labels?.map((l) => (
-                    <span key={l} className="label">
-                      {l}
-                    </span>
-                  ))}
-                </div>
-                <p className={`description${issue.description ? '' : ' muted'}`}>
-                  {issue.description || 'No description was provided for this ticket.'}
-                </p>
-              </>
-            )}
+              </section>
+            </div>
 
-            <section className="panel">
-              <h3>Details</h3>
-              <div className="meta-grid">
+            <aside className="detail-side">
+              <section className="side-block">
+                <h3>Properties</h3>
+
                 <label className="field">
                   <span>Status</span>
                   <select
                     value={issue.status}
                     onChange={(e) => changeStatus(e.target.value)}
                     disabled={busy || !canEdit}
-                    title={canEdit ? 'Move this ticket' : 'Only the reporter, assignee or a manager can move it'}
+                    title={canEdit ? 'Move this ticket' : 'Only the reporter, owner or a manager can move it'}
                   >
                     {Object.entries(STATUS).map(([key, s]) => (
                       <option key={key} value={key}>
@@ -206,11 +276,7 @@ export default function IssueDetail({ id, user, users, onClose, onChanged, onDel
 
                 <label className="field">
                   <span>Priority</span>
-                  <select
-                    value={issue.priority}
-                    onChange={(e) => changePriority(e.target.value)}
-                    disabled={busy || !canEdit}
-                  >
+                  <select value={issue.priority} onChange={(e) => changePriority(e.target.value)} disabled={busy || !canEdit}>
                     {Object.entries(PRIORITY).map(([key, p]) => (
                       <option key={key} value={key}>
                         {p.label}
@@ -220,7 +286,7 @@ export default function IssueDetail({ id, user, users, onClose, onChanged, onDel
                 </label>
 
                 <label className="field">
-                  <span>Assignee {isManager ? '' : '(manager only)'}</span>
+                  <span>Owner {isManager ? '' : '(manager only)'}</span>
                   <select
                     value={issue.assignee?.id || ''}
                     onChange={(e) => changeAssignee(e.target.value)}
@@ -234,88 +300,40 @@ export default function IssueDetail({ id, user, users, onClose, onChanged, onDel
                     ))}
                   </select>
                 </label>
+              </section>
 
-                <div className="field">
-                  <span>Reported by</span>
-                  <div className="meta-person">
-                    <Avatar name={issue.reporter?.name || 'Unknown'} size={24} />
-                    <span>{issue.reporter?.name || 'Unknown'}</span>
-                    <RoleBadge role={issue.reporter?.role || 'developer'} />
+              <section className="side-block">
+                <h3>People &amp; dates</h3>
+                <dl className="facts">
+                  <div>
+                    <dt>Reported by</dt>
+                    <dd className="fact-person">
+                      <Avatar name={issue.reporter?.name || 'Unknown'} size={22} />
+                      <span>{issue.reporter?.name || 'Unknown'}</span>
+                      <RoleBadge role={issue.reporter?.role || 'developer'} />
+                    </dd>
                   </div>
-                </div>
+                  <div>
+                    <dt>Opened</dt>
+                    <dd>{timeAgo(issue.createdAt)}</dd>
+                  </div>
+                  <div>
+                    <dt>Last update</dt>
+                    <dd>{timeAgo(issue.updatedAt)}</dd>
+                  </div>
+                  <div>
+                    <dt>Resolved</dt>
+                    <dd>{issue.resolvedAt ? timeAgo(issue.resolvedAt) : '—'}</dd>
+                  </div>
+                </dl>
+              </section>
 
-                <div className="field">
-                  <span>Opened</span>
-                  <div className="meta-value">{timeAgo(issue.createdAt)}</div>
-                </div>
-                <div className="field">
-                  <span>Last update</span>
-                  <div className="meta-value">{timeAgo(issue.updatedAt)}</div>
-                </div>
-              </div>
-
-              <div className="row-actions">
-                {canEdit && !editing ? (
-                  <button className="btn ghost" onClick={() => setEditing(true)} disabled={busy}>
-                    Edit ticket
-                  </button>
-                ) : null}
-                {canDelete ? (
-                  <button className="btn danger" onClick={remove} disabled={busy}>
-                    Delete
-                  </button>
-                ) : null}
-              </div>
-            </section>
-
-            <section className="panel">
-              <h3>
-                Discussion <span className="muted">({issue.commentCount})</span>
-              </h3>
-
-              {threads.length === 0 ? (
-                <p className="muted">No comments yet — start the thread below.</p>
-              ) : (
-                <div className="threads">
-                  {threads.map((c) => (
-                    <Comment
-                      key={c._id}
-                      comment={c}
-                      user={user}
-                      busy={busy}
-                      replyTo={replyTo}
-                      replyText={replyText}
-                      setReplyText={setReplyText}
-                      onReply={(cid) => {
-                        setReplyTo(replyTo === cid ? null : cid);
-                        setReplyText('');
-                      }}
-                      onPost={postComment}
-                      onDelete={removeComment}
-                    />
-                  ))}
-                </div>
-              )}
-
-              <div className="composer">
-                <textarea
-                  rows={3}
-                  value={commentText}
-                  onChange={(e) => setCommentText(e.target.value)}
-                  placeholder="Add a comment for the team…"
-                />
-                <div className="composer-actions">
-                  <span className="muted">Posting as {user.name}</span>
-                  <button
-                    className="btn primary"
-                    onClick={() => postComment(null)}
-                    disabled={busy || !commentText.trim()}
-                  >
-                    {busy ? 'Posting…' : 'Comment'}
-                  </button>
-                </div>
-              </div>
-            </section>
+              {canDelete ? (
+                <button className="btn danger block" onClick={remove} disabled={busy}>
+                  Delete ticket
+                </button>
+              ) : null}
+            </aside>
           </div>
         ) : null}
       </aside>
@@ -356,12 +374,9 @@ function Comment({ comment, user, busy, replyTo, replyText, setReplyText, onRepl
               value={replyText}
               onChange={(e) => setReplyText(e.target.value)}
               placeholder={`Reply to ${author}…`}
+              maxLength={2000}
             />
-            <button
-              className="btn primary sm"
-              onClick={() => onPost(comment._id)}
-              disabled={busy || !replyText.trim()}
-            >
+            <button className="btn primary sm" onClick={() => onPost(comment._id)} disabled={busy || !replyText.trim()}>
               Reply
             </button>
           </div>

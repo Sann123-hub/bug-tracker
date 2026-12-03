@@ -258,7 +258,16 @@ async function connect() {
     users.push(
       await User.findOneAndUpdate(
         { email: person.email },
-        { name: person.name, email: person.email, role: person.role, password },
+        {
+          name: person.name,
+          email: person.email,
+          role: person.role,
+          password,
+          // Reset session and lockout state so a reseed also restarts sessions.
+          sessionVersion: 0,
+          failedLogins: 0,
+          lockedUntil: null,
+        },
         { new: true, upsert: true, setDefaultsOnInsert: true }
       )
     );

@@ -1,4 +1,4 @@
-# Task Submission — Team Issue & Bug Tracking Portal
+# Task Submission — Team Issue & Bug Tracking Portal (revised)
 
 - **Live project / deployment URL:** https://bug-tracker-web-omega.vercel.app
 - **API (health check):** https://bug-tracker-api-nine.vercel.app/api/health
@@ -9,49 +9,55 @@
 
 ---
 
-## Written response & implementation summary
+## What changed after the review
 
-I built a collaborative bug-tracking portal on the MERN stack: an Express 4 + Mongoose 8 REST API
-with JWT authentication, and a React 18 + Vite dashboard. Data lives in MongoDB Atlas.
+**1. Registration can no longer create managers.** The role is set on the server and the request
+body is ignored, so a public sign-up always creates a developer. Manager accounts are provisioned by
+the seed or by an existing manager, and manager-only API routes return `403` for developers.
 
-**Approach.** The brief is about collaboration, so I modelled the team itself: users have a role
-(`manager` or `developer`), and each ticket records both a **reporter** and an **assignee**.
-Permissions follow from that model rather than from which screen you happen to be on — developers
-file tickets, move the ones they reported or own, and comment; managers can assign anyone, move any
-ticket, and delete anything. The API enforces all of it; the UI simply hides what would fail.
+**2. Separate dashboards by role.** Managers get a triage desk: four counters (open, in review,
+resolved, unassigned), the unassigned queue with inline assignment, per-person workload, and the
+full ticket list. Developers get a personal workspace: their own queue with one-control status moves,
+the tickets they reported, and the shared board for searching before filing a duplicate.
 
-**Deliverables.**
-- *Full CRUD plus nested comments.* Tickets have a human key (`BUG-101`) generated from an atomic
-  MongoDB counter so deleting the newest ticket can never make the next one reuse its key. Comments
-  support replies to replies, returned as a tree for the detail view; deleting a comment deletes its
-  replies in one query and decrements the ticket's comment count.
-- *Server-side pagination, search and filtering.* `page`/`limit` (capped at 50), `q` across title,
-  description and key, and status/priority/assignee filters all execute in MongoDB, with the total
-  count returned alongside the page so the UI can page through thousands of rows without loading them.
-- *Responsive dashboard.* Status badges, colour-coded priority dots, assignee avatars, per-status
-  counters, a debounced search box, and a detail drawer with inline editing and the comment thread.
-  The layout collapses to a two-column list on tablets and a single column under 620 px.
-- *Demo credentials.* `seed.js` creates two demo accounts and 16 realistic sample tickets with
-  threaded comments; the credentials are in the README and the login screen has one-click buttons.
+**3. Mobile responsiveness.** The sidebar becomes an off-canvas drawer below 980 px, ticket rows drop
+the columns that do not fit instead of scrolling sideways, the metric strip and filter bar reflow to
+two columns, forms stack to one column, and the detail drawer becomes a full-width sheet. Every
+control stays at least 32 px tall on touch screens.
 
-**Challenges resolved.**
-- *Search crashing on punctuation.* The search term was passed straight into a regular expression, so
-  a query like `login (` produced a 500. Metacharacters are escaped before the pattern is built and
-  the term is length-capped.
-- *Role checks that trusted the token.* The JWT only carries a user id; roles are loaded from the
-  database on every request, so a demoted or deleted account cannot keep old privileges for a week.
-- *Permission bugs hiding in the UI only.* When I wrote the end-to-end checks I found populated user
-  references serialised with `_id` while the client compared against `id`, which silently disabled the
-  reporter/assignee checks in the browser. Fixed at the model with a JSON transform, and re-tested.
-- *Deployment and the database.* The API originally connected at boot and exited on failure, which
-  kills a serverless function and made `/api/health` answer 503 on Vercel. It now connects per
-  request with a cached promise, retrying instead of exiting, and skips `app.listen` on Vercel.
+**4. Design and UX.** The generic indigo dashboard was replaced by an editorial issue-desk look:
+warm paper background, rust accent, serif headings and ticket counters, hairline rules in place of
+card shadows, monospace ticket references, and a split-panel sign-in screen with the demo accounts
+built in. Spacing follows one rhythm, focus states and labels are consistent, empty states explain
+what to do next, and destructive actions confirm first.
 
-**How to test.** Open the live URL, sign in with either demo account, filter by status or priority,
-search for a word such as "sidebar", open a ticket, move its status, and post a reply inside an
-existing comment thread. Sign in as the developer and confirm the assignee dropdown is locked, then
-as the manager and confirm it is not.
+**5. Authentication.** Password policy is 8–72 characters with a letter and a digit, common passwords
+are rejected, and the same rules apply to registration and password changes. Login is throttled per
+IP and per IP+email, and an account locks for 15 minutes after six consecutive failures. Sessions are
+12-hour JWTs carrying a session version that is checked against the database on every request, so
+signing out or changing the password revokes every older token; the change-password form returns a
+fresh token so the current tab stays signed in. The UI also signs out exactly when the token expires.
+
+**6. Database.** Added compound indexes for the list, status filter, priority sort, developer queue,
+reported-by-me, workload aggregation and comment threads. Dashboard counters now come from one
+`$facet` aggregation instead of five queries, list responses omit descriptions, and comment deletion
+walks the reply subtree with `$graphLookup` in a single round trip and then recounts the comment
+count, so the stored counter cannot drift.
+
+**Also:** centralized validation for every field, Mongo operator keys stripped from bodies and query
+strings, escaped regex search, a 100 kB body limit, security headers, `no-store` on auth responses,
+and a CORS allow-list.
+
+## How to test
+
+Open the live URL and sign in as the manager: the triage queue lets you assign an unassigned ticket
+and the team-load panel updates. Sign out, sign in as the developer: the queue shows only their
+tickets with a status control, and the owner dropdown in a ticket is locked. Try the register tab —
+there is no role choice, and a weak password is rejected with the rule that failed. Narrow the window
+below 400 px to see the mobile layout and the navigation drawer.
 
 **Known limitations.** No automated test suite is committed; verification was an end-to-end API
-script plus a manual dashboard pass. Sessions are 7-day JWTs with no refresh token, and the seeded
-sample tickets are marked `demo: true` so reseeding never touches tickets created by real users.
+script (47 checks covering role enforcement, password policy, lockout, token revocation, permissions,
+pagination, filters, comment subtree deletion, workload access and CORS) plus a dashboard pass. The
+rate limiter keeps per-instance memory state; the durable protection is the account lockout in
+MongoDB. Seeded sample tickets are marked `demo: true`, so reseeding never touches real tickets.

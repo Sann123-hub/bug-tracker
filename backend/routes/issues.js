@@ -6,6 +6,7 @@ const User = require('../models/User');
 const auth = require('../middleware/auth');
 const { canTouch, canDelete } = require('../middleware/auth');
 const { asyncHandler, HttpError } = require('../utils/asyncHandler');
+const { text, optionalId, requiredId } = require('../utils/validate');
 
 const { STATUSES, PRIORITIES, KINDS } = Issue;
 
@@ -21,6 +22,9 @@ const SORTS = {
   updated: { updatedAt: -1 },
   priority: { priorityRank: 1, createdAt: -1 },
 };
+
+// The list view never renders a description, so it is not shipped over the wire.
+const LIST_FIELDS = 'key title kind status priority priorityRank labels reporter assignee commentCount createdAt updatedAt';
 
 const populate = (query) =>
   query
@@ -50,6 +54,8 @@ function buildFilter(req) {
   if (req.query.mine === '1') {
     filter.$or = [{ reporter: req.user._id }, { assignee: req.user._id }];
   }
+  // "Reported by me" is a narrower filter than "assigned to me".
+  if (req.query.reportedBy === 'me') filter.reporter = req.user._id;
 
   const term = String(q || '').trim();
   if (term) {
@@ -69,6 +75,30 @@ async function loadIssue(id) {
   return issue;
 }
 
+async function resolveAssignee(value) {
+  const id = optionalId(value, 'Assignee');
+  if (!id) return null;
+  const exists = await User.exists({ _id: id });
+  if (!exists) throw new HttpError(400, 'That person is not on the team');
+  return id;
+}
+
+function readLabels(value) {
+  if (!Array.isArray(value)) throw new HttpError(400, 'Labels must be a list');
+  const seen = new Set();
+  const labels = [];
+  for (const raw of value) {
+    const label = text(raw, { field: 'Label', max: 24 });
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    labels.push(label);
+  }
+  if (labels.length > 6) throw new HttpError(400, 'A ticket can have up to 6 labels');
+  return labels;
+}
+
 // GET /api/issues?status=&priority=&kind=&assignee=&q=&page=&limit=&sort=&mine=1
 router.get(
   '/',
@@ -78,13 +108,14 @@ router.get(
     const sort = SORTS[req.query.sort] || SORTS.newest;
 
     const [items, total] = await Promise.all([
-      populate(Issue.find(filter).sort(sort).skip((page - 1) * limit).limit(limit)),
+      populate(Issue.find(filter).select(LIST_FIELDS).sort(sort).skip((page - 1) * limit).limit(limit)).lean(),
       Issue.countDocuments(filter),
     ]);
 
     const pages = Math.max(Math.ceil(total / limit), 1);
+    res.set('Cache-Control', 'private, no-store');
     res.json({
-      items,
+      items: items.map((t) => ({ ...t, id: String(t._id) })),
       meta: { page, limit, total, pages, hasNext: page < pages, hasPrev: page > 1 },
     });
   })
@@ -95,6 +126,7 @@ router.get(
   '/:id',
   asyncHandler(async (req, res) => {
     const issue = await loadIssue(req.params.id);
+    // One indexed read for the whole thread: { issue, createdAt }.
     const comments = await Comment.find({ issue: issue._id })
       .sort({ createdAt: 1 })
       .populate('author', 'name role');
@@ -107,6 +139,7 @@ router.get(
       else threads.push(c);
     });
 
+    res.set('Cache-Control', 'private, no-store');
     res.json({ issue, comments: threads });
   })
 );
@@ -114,21 +147,13 @@ router.get(
 router.post(
   '/',
   asyncHandler(async (req, res) => {
-    const title = String(req.body.title || '').trim();
-    if (!title) throw new HttpError(400, 'Title is required');
-    if (title.length > 140) throw new HttpError(400, 'Title must be 140 characters or fewer');
-
+    const title = text(req.body.title, { field: 'Title', max: 140, required: true });
+    const description = text(req.body.description, { field: 'Description', max: 4000 });
     const priority = PRIORITIES.includes(req.body.priority) ? req.body.priority : 'medium';
     const kind = KINDS.includes(req.body.kind) ? req.body.kind : 'bug';
-    const description = String(req.body.description || '').trim();
+    const labels = req.body.labels === undefined ? [] : readLabels(req.body.labels);
 
-    let assignee = null;
-    if (req.body.assignee) {
-      if (!mongoose.isValidObjectId(req.body.assignee)) throw new HttpError(400, 'Invalid assignee');
-      const exists = await User.exists({ _id: req.body.assignee });
-      if (!exists) throw new HttpError(400, 'Assignee not found');
-      assignee = req.body.assignee;
-    }
+    const assignee = await resolveAssignee(req.body.assignee);
     // Only managers may hand a new ticket to someone else; a developer filing a
     // ticket may assign it to themselves.
     if (assignee && req.user.role !== 'manager' && String(assignee) !== req.userId) {
@@ -140,6 +165,7 @@ router.post(
       description,
       priority,
       kind,
+      labels,
       assignee,
       reporter: req.user._id,
     });
@@ -157,12 +183,11 @@ router.put(
 
     const set = {};
     if (req.body.title !== undefined) {
-      const title = String(req.body.title).trim();
-      if (!title) throw new HttpError(400, 'Title is required');
-      if (title.length > 140) throw new HttpError(400, 'Title must be 140 characters or fewer');
-      set.title = title;
+      set.title = text(req.body.title, { field: 'Title', max: 140, required: true });
     }
-    if (req.body.description !== undefined) set.description = String(req.body.description).trim();
+    if (req.body.description !== undefined) {
+      set.description = text(req.body.description, { field: 'Description', max: 4000 });
+    }
     if (req.body.priority !== undefined) {
       if (!PRIORITIES.includes(req.body.priority)) throw new HttpError(400, 'Invalid priority');
       set.priority = req.body.priority;
@@ -179,17 +204,9 @@ router.put(
     if (req.body.assignee !== undefined) {
       // Reassignment is a manager action.
       if (req.user.role !== 'manager') throw new HttpError(403, 'Only a manager can reassign tickets');
-      if (req.body.assignee === null || req.body.assignee === '') {
-        set.assignee = null;
-      } else {
-        if (!mongoose.isValidObjectId(req.body.assignee)) throw new HttpError(400, 'Invalid assignee');
-        if (!(await User.exists({ _id: req.body.assignee }))) throw new HttpError(400, 'Assignee not found');
-        set.assignee = req.body.assignee;
-      }
+      set.assignee = await resolveAssignee(req.body.assignee);
     }
-    if (Array.isArray(req.body.labels)) {
-      set.labels = req.body.labels.map((l) => String(l).trim().slice(0, 24)).filter(Boolean).slice(0, 6);
-    }
+    if (req.body.labels !== undefined) set.labels = readLabels(req.body.labels);
 
     if (!Object.keys(set).length) throw new HttpError(400, 'Nothing to update');
 
@@ -198,11 +215,11 @@ router.put(
   })
 );
 
-// PATCH /api/issues/:id/status — the quick status move used by the dashboard
+// PATCH /api/issues/:id/status — the quick status move used by the dashboards
 router.patch(
   '/:id/status',
   asyncHandler(async (req, res) => {
-    const status = req.body.status;
+    const { status } = req.body;
     if (!STATUSES.includes(status)) throw new HttpError(400, 'Status must be open, in_review or resolved');
 
     const issue = await loadIssue(req.params.id);

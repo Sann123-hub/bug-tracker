@@ -25,6 +25,18 @@ const allowed = (process.env.CLIENT_URL || 'http://localhost:5173')
 
 const app = express();
 app.disable('x-powered-by');
+// Vercel terminates TLS in front of the function; trusting its proxy header makes
+// req.ip the real client address, which the rate limiter keys on.
+app.set('trust proxy', 1);
+
+// Conservative headers for the API. The SPA is served by its own project.
+app.use((_req, res, next) => {
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('X-Frame-Options', 'DENY');
+  res.set('Referrer-Policy', 'no-referrer');
+  res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
 
 app.use(
   cors({
@@ -39,7 +51,15 @@ app.use(
     allowedHeaders: ['Content-Type', 'Authorization'],
   })
 );
-app.use(express.json({ limit: '200kb' }));
+app.use(express.json({ limit: '100kb' }));
+// Drops Mongo operator keys ($ne, $gt…) from bodies and query strings so a
+// crafted payload cannot alter a query.
+app.use(require('./middleware/sanitize'));
+// Tokens and account data must never be cached by a proxy or the browser.
+app.use('/api/auth', (_req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
 
 app.get('/', (_req, res) => res.json({ status: 'ok', service: 'bug-tracker-api' }));
 
@@ -115,7 +135,14 @@ async function prepareDns() {
 }
 
 let dbPromise = null;
+// Without this, a cached resolved promise would be handed back after the socket
+// drops and every request would keep reporting the database as unavailable.
+mongoose.connection.on('disconnected', () => {
+  dbPromise = null;
+});
+
 function connectDb() {
+  if (mongoose.connection.readyState === 1) return Promise.resolve();
   if (!dbPromise) {
     dbPromise = prepareDns()
       .then(() => mongoose.connect(MONGO_URI, { serverSelectionTimeoutMS: 10000 }))

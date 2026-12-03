@@ -18,6 +18,13 @@ export class ApiError extends Error {
   }
 }
 
+// One place that clears the session when the API rejects the token, so a stale
+// token in another tab cannot leave the UI in a half-signed-in state.
+function endSession() {
+  setToken(null);
+  window.dispatchEvent(new Event('bt:unauthorized'));
+}
+
 async function request(path, { method = 'GET', body } = {}) {
   const token = getToken();
   let res;
@@ -44,6 +51,8 @@ async function request(path, { method = 'GET', body } = {}) {
     }
   }
   if (!res.ok) {
+    const isAuthCall = path.startsWith('/auth/login') || path.startsWith('/auth/register');
+    if (res.status === 401 && !isAuthCall) endSession();
     throw new ApiError(res.status, (data && data.message) || `Request failed (${res.status})`);
   }
   return data;
@@ -60,10 +69,23 @@ const qs = (params = {}) => {
   return s ? `?${s}` : '';
 };
 
+// Milliseconds until the JWT expires (0 when it cannot be read), used to sign the
+// user out exactly when their session ends rather than on the next failed call.
+export function tokenExpiresAt(token) {
+  try {
+    const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return payload.exp ? payload.exp * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export const api = {
   login: (body) => request('/auth/login', { method: 'POST', body }),
   register: (body) => request('/auth/register', { method: 'POST', body }),
   me: () => request('/auth/me'),
+  logout: () => request('/auth/logout', { method: 'POST' }),
+  changePassword: (body) => request('/auth/password', { method: 'POST', body }),
 
   issues: (params) => request(`/issues${qs(params)}`),
   issue: (id) => request(`/issues/${id}`),
@@ -77,4 +99,5 @@ export const api = {
 
   stats: () => request('/meta/stats'),
   users: () => request('/meta/users'),
+  workload: () => request('/meta/workload'),
 };

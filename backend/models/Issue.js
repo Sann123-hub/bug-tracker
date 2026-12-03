@@ -13,17 +13,24 @@ const issueSchema = new mongoose.Schema(
   {
     // Human-readable ticket number, e.g. BUG-104. Generated from a counter so it
     // never repeats even when two tickets are created at the same moment.
-    key: { type: String, unique: true, index: true },
+    key: { type: String, unique: true },
     title: { type: String, required: true, trim: true, maxlength: 140 },
     description: { type: String, default: '', trim: true, maxlength: 4000 },
-    kind: { type: String, enum: KINDS, default: 'bug', index: true },
-    status: { type: String, enum: STATUSES, default: 'open', index: true },
-    priority: { type: String, enum: PRIORITIES, default: 'medium', index: true },
-    priorityRank: { type: Number, default: PRIORITY_RANK.medium, index: true },
-    reporter: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
-    assignee: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
-    labels: { type: [String], default: [] },
-    commentCount: { type: Number, default: 0 },
+    kind: { type: String, enum: KINDS, default: 'bug' },
+    status: { type: String, enum: STATUSES, default: 'open' },
+    priority: { type: String, enum: PRIORITIES, default: 'medium' },
+    priorityRank: { type: Number, default: PRIORITY_RANK.medium },
+    reporter: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    assignee: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    labels: {
+      type: [String],
+      default: [],
+      validate: {
+        validator: (list) => list.length <= 6 && list.every((l) => typeof l === 'string' && l.length <= 24),
+        message: 'A ticket can have up to 6 labels of 24 characters each',
+      },
+    },
+    commentCount: { type: Number, default: 0, min: 0 },
     resolvedAt: { type: Date, default: null },
     // Marks the sample rows created by seed.js so reseeding never touches real tickets.
     demo: { type: Boolean, default: false },
@@ -31,8 +38,16 @@ const issueSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// Free-text search runs against title/description; this keeps it from scanning
-// the whole collection for the common case.
+// Indexes follow the queries the dashboards actually run: the default "newest"
+// list, status tabs, per-person queues, priority sorting and the triage queue.
+issueSchema.index({ createdAt: -1 });
+issueSchema.index({ status: 1, createdAt: -1 });
+issueSchema.index({ status: 1, priorityRank: 1, createdAt: -1 });
+issueSchema.index({ assignee: 1, status: 1, updatedAt: -1 });
+issueSchema.index({ reporter: 1, status: 1 });
+issueSchema.index({ assignee: 1, priorityRank: 1 });
+// Free-text search stays available for ad-hoc queries; the dashboards use the
+// prefix-safe escaped regex above, which the title index helps with.
 issueSchema.index({ title: 'text', description: 'text' });
 
 issueSchema.pre('validate', function setPriorityRank(next) {
